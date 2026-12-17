@@ -91,7 +91,7 @@ struct AddAccount: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("选择助手") {
+                Section {
                     Picker("助手",selection:$service) {
                         ForEach(["Muse","Cue","其他"],id:\.self) { Text($0) }
                     }.pickerStyle(.segmented)
@@ -99,7 +99,7 @@ struct AddAccount: View {
                         TextField("https://",text:$site).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                     }
                     TextField("账号备注，如「工作」",text:$name)
-                } footer: {
+                } header: { Text("选择助手") } footer: {
                     Text("每个账号独立登录。星屿在本机从当前聊天页面读取消息和会话标题。其他网站的聊天布局可能无法识别。")
                 }
             }

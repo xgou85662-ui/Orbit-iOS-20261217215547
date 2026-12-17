@@ -36,7 +36,6 @@ import SwiftUI
     private var syncing = false
     private var stopped = false
     private var generation = 0
-    private var lastOrigin: String?
     private static let script = Bundle.main.url(forResource:"ChatBridge",withExtension:"js")
         .flatMap { try? String(contentsOf:$0,encoding:.utf8) }
 
@@ -82,7 +81,7 @@ import SwiftUI
             key = next
             restore()
         }
-        selected = next
+        if selected != next { selected = next }
     }
     private func reset() {
         generation += 1
@@ -107,6 +106,7 @@ import SwiftUI
             save()
         }
         if !notes.connected { checking = false }
+        if connect { status = "" }
         Task { await sync() }
     }
     func reopen() {
@@ -167,12 +167,12 @@ import SwiftUI
         let token = generation
         let result = await request("sync")
         guard token == generation, !stopped, !sending else { return }
-        checking = false
+        if checking { checking = false }
         guard let result, result.state == "ready", let next = result.route else {
             ready = false
             return
         }
-        if route != next { status = "" }
+        if !route.isEmpty && route != next { status = "" }
         route = next
         let link = result.link ?? ""
         let remote = (result.links ?? []).filter { item in
@@ -197,7 +197,7 @@ import SwiftUI
         let merged = notes.recent + remote.filter { item in !notes.recent.contains { $0.url == item.url } }
         if merged != conversations { conversations = merged }
         canStart = result.canStart == true
-        ready = true
+        if !ready { ready = true }
     }
     func newChat() async {
         guard !sending else { return }

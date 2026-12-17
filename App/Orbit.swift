@@ -124,7 +124,9 @@ struct Notebook: Codable {
         Task {
             try? await Task.sleep(for:.milliseconds(650))
             WKWebsiteDataStore.remove(forIdentifier:id) { [weak self] error in
-                if error != nil { self?.notice = "尚未清除该账号的登录数据。请重新打开应用后再删除。"
+                guard error != nil else { return }
+                Task { @MainActor [weak self] in
+                    self?.notice = "尚未清除该账号的登录数据。请重新打开应用后再删除。"
                     self?.accounts.append(account)
                     self?.store()
                     if self?.current == nil { self?.select(account) }

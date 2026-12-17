@@ -1,10 +1,11 @@
 from pathlib import Path
+import sys
 from playwright.sync_api import sync_playwright
 bridge=(Path(__file__).parents[1]/"App"/"ChatBridge.js").read_text(encoding="utf-8-sig")
 origin="https://example.test"
 route=origin+"/chat/abc"
 with sync_playwright() as p:
-    b=p.chromium.launch(channel="msedge")
+    b=p.webkit.launch() if "--webkit" in sys.argv else p.chromium.launch(channel="msedge")
     page=b.new_page(viewport={"width":393,"height":830})
     page.route("**/*",lambda r:r.fulfill(body="<main></main>",content_type="text/html"))
     page.goto(route)
@@ -40,5 +41,7 @@ with sync_playwright() as p:
     assert call("send",message="测试消息")["state"]=="submitted" and page.evaluate("window.sent")==2
     page.set_content('<textarea placeholder="Message Cue"></textarea><button onclick="window.sent++">Delete</button>')
     assert call("send")['state']=="manual" and page.evaluate("window.sent")==2
+    page.set_content('<main><div role="log"><div role="row"><div dir="auto" style="width:120px;margin-left:auto">Question</div></div><div role="row"><div dir="auto" style="width:150px">Answer</div></div></div><div contenteditable="true" aria-placeholder="Message Muse"></div></main>')
+    assert [m["role"] for m in call()["messages"]]==["user","assistant"]
     b.close()
     print("Chat bridge checks passed")
