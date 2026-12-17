@@ -5,179 +5,138 @@ struct Account: Codable, Identifiable {
     var id = UUID()
     var label: String
     var site: URL
+    var service: String {
+        switch site.host?.lowercased() {
+        case "muse.ai", "www.muse.ai": return "Muse"
+        case "cue.im", "www.cue.im": return "Cue"
+        default: return site.host ?? "助手"
+        }
+    }
+    var color: Color { service == "Cue" ? .teal : .indigo }
+    func accepts(_ url: URL) -> Bool {
+        guard url.scheme == "https", url.user == nil, url.password == nil,
+              let h = url.host?.lowercased(), let base = site.host?.lowercased(),
+              (url.port ?? 443) == (site.port ?? 443) else { return false }
+        return h == base || (["muse.ai","cue.im"].contains(base) && h.hasSuffix("." + base))
+    }
+}
+
+struct Conversation: Codable, Identifiable, Equatable {
+    let url: String
+    let title: String
+    var id: String { url }
+}
+
+struct Line: Codable, Equatable {
+    let role: String
+    let text: String
+}
+
+struct Snapshot: Decodable {
+    var state: String
+    var route: String?
+    var link: String?
+    var messages: [Line]?
+    var links: [Conversation]?
+    var canStart: Bool?
+}
+
+struct Notebook: Codable {
+    var recent: [Conversation] = []
+    var drafts: [String:String] = [:]
+    var last: String?
+    var connected = false
+    static func file(_ id: UUID) -> URL {
+        URL.applicationSupportDirectory.appending(path: "orbit-\(id.uuidString).json")
+    }
+    static func read(_ id: UUID) -> Self {
+        guard let contents = try? Data(contentsOf: file(id)),
+              let value = try? JSONDecoder().decode(Self.self, from: contents) else { return Self() }
+        return value
+    }
+    func save(_ id: UUID) throws {
+        try FileManager.default.createDirectory(at: URL.applicationSupportDirectory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(self).write(to: Self.file(id), options: [.atomic,.completeFileProtection])
+    }
+}
+
+@MainActor final class Library: ObservableObject {
+    @Published var accounts: [Account] = []
+    @Published var current: ChatSession?
+    @Published var drawer = false
+    @Published var creating = false
+    @Published var deleting: Account?
+    @Published var notice = ""
+    private var sessions = [UUID:ChatSession]()
+    private let defaults = UserDefaults.standard
+
+    init() {
+        if let data = defaults.data(forKey: "profiles") {
+            do { accounts = try JSONDecoder().decode([Account].self, from: data) }
+            catch { notice = "无法读取旧账号，请先保留原应用数据。" }
+        }
+        let id = defaults.string(forKey: "selectedAccount")
+        if let a = accounts.first(where: { $0.id.uuidString == id }) ?? accounts.first { select(a) }
+    }
+    func select(_ account: Account, setup: Bool = false) {
+        current?.save()
+        let session = sessions[account.id] ?? ChatSession(account)
+        sessions[account.id] = session
+        current = session
+        defaults.set(account.id.uuidString, forKey:"selectedAccount")
+        drawer = false
+        if setup { session.presentService() }
+    }
+    func add(_ service: String, label: String = "", custom: URL? = nil) {
+        let site = custom ?? URL(string: service == "Cue" ? "https://cue.im/" : "https://muse.ai/")!
+        var title = label.isEmpty ? service : label
+        var index = 1
+        while accounts.contains(where: { $0.label == title }) {
+            index += 1
+            title = "\(label.isEmpty ? service : label) \(index)"
+        }
+        let account = Account(label: title, site: site)
+        accounts.append(account)
+        store()
+        creating = false
+        select(account, setup: true)
+    }
+    func store() {
+        do { defaults.set(try JSONEncoder().encode(accounts),forKey:"profiles") }
+        catch { notice = error.localizedDescription }
+    }
+    func remove(_ account: Account) {
+        let id = account.id
+        if current?.account.id == id {
+            current = nil
+            if let next = accounts.first(where: { $0.id != id }) { select(next) }
+        }
+        let previous = sessions.removeValue(forKey:id)
+        previous?.invalidate()
+        drawer = false
+        accounts.removeAll { $0.id == id }
+        store()
+        let file = Notebook.file(id)
+        if FileManager.default.fileExists(atPath:file.path) {
+            do { try FileManager.default.removeItem(at:file) }
+            catch { notice = "未能清除本机草稿，请检查设备存储。" }
+        }
+        Task {
+            try? await Task.sleep(for:.milliseconds(650))
+            WKWebsiteDataStore.remove(forIdentifier:id) { [weak self] error in
+                if error != nil { self?.notice = "尚未清除该账号的登录数据。请重新打开应用后再删除。"
+                    self?.accounts.append(account)
+                    self?.store()
+                    if self?.current == nil { self?.select(account) }
+                }
+            }
+        }
+    }
 }
 
 @main struct Orbit: App {
-    var body: some Scene { WindowGroup { Dashboard() } }
-}
-
-struct Dashboard: View {
-    @AppStorage("profiles") private var data = Data()
-    @State private var adding = false
-    @State private var active: Account?
-    @State private var removing: Account?
-    @State private var error = ""
-    var accounts: [Account] { (try? JSONDecoder().decode([Account].self, from: data)) ?? [] }
-    func save(_ list: [Account]) {
-        do { data = try JSONEncoder().encode(list) }
-        catch { self.error = error.localizedDescription }
-    }
-    var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    ForEach(accounts) { a in
-                        Button { active = a } label: {
-                            HStack(spacing: 14) {
-                                Text(String(a.label.prefix(1))).bold().foregroundStyle(.white)
-                                    .frame(width: 44,height: 44)
-                                    .background(a.site.host == "cue.im" ? Color.teal : Color.indigo, in: Circle())
-                                VStack(alignment: .leading) {
-                                    Text(a.label).font(.headline).foregroundStyle(.primary)
-                                    Text(a.site.host ?? "").font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right").foregroundStyle(.secondary)
-                            }.padding(.vertical, 6)
-                        }.buttonStyle(.plain)
-                        .swipeActions { Button("删除", role: .destructive) { removing = a } }
-                    }
-                    Button { adding = true } label: { Label("添加账号", systemImage: "plus.circle.fill") }
-                } header: { Text("独立登录空间 · \(accounts.count)") }
-                footer: { Text("每个空间单独登录。可为同一助手添加多个账号。左滑删除本机空间。") }
-            }
-            .navigationTitle("我的助手")
-            .sheet(isPresented: $adding) {
-                Editor { a in save(accounts + [a]); adding = false }
-            }
-            .fullScreenCover(item: $active) { a in Browser(accounts: accounts, current: a) }
-            .alert("清除这个空间的本机登录数据？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
-                Button("取消", role: .cancel) {}
-                Button("删除", role: .destructive) {
-                    guard let id = removing?.id else { return }
-                    WKWebsiteDataStore.remove(forIdentifier: id) { issue in
-                        if let issue { error = issue.localizedDescription }
-                        else { save(accounts.filter { $0.id != id }) }
-                    }
-                }
-            } message: { Text(removing?.label ?? "") }
-            .alert(error, isPresented: Binding(get: { !error.isEmpty }, set: { _ in error = "" })) { Button("好") {} }
-        }
-    }
-}
-
-struct Editor: View {
-    let add: (Account) -> Void
-    @Environment(\.dismiss) var dismiss
-    @State private var service = "Muse"
-    @State private var name = ""
-    @State private var address = ""
-    var site: URL? {
-        let raw = service == "Muse" ? "https://muse.ai/" : service == "Cue" ? "https://cue.im/" : address
-        guard let u = URL(string: raw), u.scheme == "https", u.host != nil, u.user == nil, u.password == nil else { return nil }
-        return u
-    }
-    var body: some View {
-        NavigationStack {
-            Form {
-                Picker("助手", selection: $service) {
-                    ForEach(["Muse","Cue","其他"], id: \.self) { Text($0) }
-                }.pickerStyle(.segmented)
-                TextField("账号备注，如 Muse 工作", text: $name)
-                if service == "其他" {
-                    TextField("https://", text: $address).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                }
-                Text(site?.absoluteString ?? "请输入有效的 HTTPS 网址").foregroundStyle(.secondary)
-                Text("请只在可信官网登录。部分服务可能要求使用官方 App。").font(.footnote)
-            }.navigationTitle("添加账号")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") { if let site { add(Account(label: name, site: site)) } }
-                        .disabled(site == nil || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-        }
-    }
-}
-@MainActor final class Session: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
-    let web: WKWebView
-    @Published var host = ""
-    @Published var failure = ""
-    init(_ a: Account) {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = WKWebsiteDataStore(forIdentifier: a.id)
-        web = WKWebView(frame: .zero, configuration: config)
-        super.init()
-        web.navigationDelegate = self
-        web.uiDelegate = self
-        web.allowsBackForwardNavigationGestures = true
-        web.load(URLRequest(url: a.site))
-    }
-    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        host = webView.url?.host ?? ""
-        failure = ""
-    }
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if (error as NSError).code != NSURLErrorCancelled { failure = error.localizedDescription }
-    }
-    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if navigationAction.targetFrame == nil { webView.load(navigationAction.request) }
-        return nil
-    }
-}
-
-struct Page: UIViewRepresentable {
-    let web: WKWebView
-    func makeUIView(context: Context) -> WKWebView { web }
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
-}
-
-struct Browser: View {
-    let accounts: [Account]
-    @State var current: Account
-    @Environment(\.dismiss) var dismiss
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Button("完成") { dismiss() }
-                Spacer()
-                Menu {
-                    ForEach(accounts) { a in Button(a.label) { current = a } }
-                } label: { Label(current.label, systemImage: "arrow.left.arrow.right") }
-            }.padding()
-            TabView(selection: Binding(get: { current.id }, set: { id in
-                if let a = accounts.first(where: { $0.id == id }) { current = a }
-            })) {
-                ForEach(accounts) { a in
-                    BrowserTab(account: a).tag(a.id).toolbar(.hidden, for: .tabBar)
-                }
-            }
-        }
-    }
-}
-
-struct BrowserTab: View {
-    let account: Account
-    @StateObject var session: Session
-    @MainActor init(account: Account) {
-        self.account = account
-        _session = StateObject(wrappedValue: Session(account))
-    }
-    var body: some View {
-        VStack(spacing: 0) {
-            Text(session.host).font(.caption).foregroundStyle(.secondary).padding(.bottom, 6)
-            if !session.failure.isEmpty { Text(session.failure).foregroundStyle(.red).padding() }
-            Page(web: session.web)
-            HStack {
-                Button("返回") { session.web.goBack() }
-                Spacer()
-                Button("官网") { session.web.load(URLRequest(url: account.site)) }
-                Spacer()
-                Button("刷新") {
-                    if session.web.reload() == nil { session.web.load(URLRequest(url: account.site)) }
-                }
-            }.padding()
-        }
+    @StateObject private var library = Library()
+    var body: some Scene {
+        WindowGroup { Home().environmentObject(library).tint(.indigo) }
     }
 }

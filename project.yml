@@ -4,7 +4,11 @@ targets:
     type: application
     platform: iOS
     deploymentTarget: "18.5"
-    sources: [App]
+    sources:
+      - path: App
+        excludes: [ChatBridge.js]
+      - path: App/ChatBridge.js
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.xiaoy.orbitassistant
@@ -15,5 +19,8 @@ targets:
         INFOPLIST_KEY_NSMicrophoneUsageDescription: 用于你授权的助手语音对话
         INFOPLIST_KEY_NSCameraUsageDescription: 用于你授权的网页拍摄
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "1.1.0"
+        CURRENT_PROJECT_VERSION: "2"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
+
