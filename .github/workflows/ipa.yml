@@ -1,0 +1,23 @@
+name: IPA
+on: [workflow_dispatch, push]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo xcode-select -s /Applications/Xcode_16.4.app
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -project Orbit.xcodeproj -scheme Orbit -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Orbit.app Payload/
+          test -x Payload/Orbit.app/Orbit
+          zip -qr Orbit.ipa Payload
+          unzip -tq Orbit.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Orbit-unsigned
+          path: Orbit.ipa
